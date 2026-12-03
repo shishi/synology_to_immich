@@ -1,8 +1,12 @@
 name: Dependency auto-merge
 
 on:
-  pull_request_target:
-    types: [opened, reopened, synchronize, ready_for_review]
+  workflow_run:
+    workflows: [CI]
+    types: [completed]
+  schedule:
+    - cron: '23 */6 * * *'
+  workflow_dispatch:
 
 permissions:
   contents: write
@@ -11,22 +15,49 @@ permissions:
 jobs:
   enable-auto-merge:
     if: >-
-      github.event.pull_request.head.repo.full_name == github.repository &&
-      (github.event.pull_request.user.login == 'dependabot[bot]' ||
-       github.event.pull_request.user.login == 'renovate[bot]') &&
-      !github.event.pull_request.draft
+      github.event_name != 'workflow_run' ||
+      (github.event.workflow_run.conclusion == 'success' &&
+       github.event.workflow_run.event == 'pull_request')
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
-      # Metadata only: never check out or execute the PR's code with this token.
-      - name: Enable auto-merge after required checks pass
+      # Runs in the base repository's context (never on PR code), so the
+      # token keeps the write permissions above even for bot PRs.
+      # Metadata only: never check out or execute the PR's code.
+      - name: Enable auto-merge for bot dependency PRs
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
-          PR_NUMBER: ${{ github.event.pull_request.number }}
+          EVENT_NAME: ${{ github.event_name }}
+          HEAD_SHA: ${{ github.event.workflow_run.head_sha }}
         run: |
-          # Refuse to merge if the required CI gate has not been configured.
-          gh api "repos/$GH_REPO/branches/${{ github.event.pull_request.base.ref }}" \
-            --jq '.protection.required_status_checks.contexts | index("test") != null' \
-            | grep -qx true
-          gh pr merge "$PR_NUMBER" --auto --squash
+          set -euo pipefail
+          if [ "$EVENT_NAME" = 'workflow_run' ]; then
+            candidates=$(gh api "repos/$GH_REPO/commits/$HEAD_SHA/pulls" \
+              --jq '[.[] | select(.state == "open") | .number] | unique')
+          else
+            candidates=$(gh api "repos/$GH_REPO/pulls?state=open&per_page=100" \
+              --jq '[.[] | select(.user.login == "dependabot[bot]" or .user.login == "renovate[bot]") | .number]')
+          fi
+          echo "Candidate PRs: $candidates"
+          for pr in $(echo "$candidates" | jq -r '.[]'); do
+            pr_json=$(gh api "repos/$GH_REPO/pulls/$pr")
+            login=$(echo "$pr_json" | jq -r '.user.login')
+            head_repo=$(echo "$pr_json" | jq -r '.head.repo.full_name')
+            draft=$(echo "$pr_json" | jq -r '.draft')
+            auto_merge=$(echo "$pr_json" | jq -r '.auto_merge // empty')
+            base_ref=$(echo "$pr_json" | jq -r '.base.ref')
+            if { [ "$login" != 'dependabot[bot]' ] && [ "$login" != 'renovate[bot]' ]; } \
+              || [ "$head_repo" != "$GH_REPO" ] || [ "$draft" = 'true' ] || [ -n "$auto_merge" ]; then
+              echo "PR #$pr: skipped (author=$login head=$head_repo draft=$draft auto_merge set=$([ -n "$auto_merge" ] && echo yes || echo no))"
+              continue
+            fi
+            # Refuse to merge if the required CI gate has not been configured.
+            if ! gh api "repos/$GH_REPO/branches/$base_ref" \
+              --jq '.protection.required_status_checks.contexts | index("test") != null' | grep -qx true; then
+              echo "PR #$pr: skipped (required check \"test\" is not configured on $base_ref)"
+              continue
+            fi
+            echo "PR #$pr: enabling auto-merge"
+            gh pr merge "$pr" --auto --squash
+          done
