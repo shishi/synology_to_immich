@@ -10,17 +10,33 @@ permissions:
   contents: read
 
 jobs:
-  test:
-    name: test
+  python:
+    name: Python ${{ matrix.python }}
+    strategy:
+      fail-fast: false
+      matrix:
+        python: ['3.12', '3.15']
+    env:
+      UV_PYTHON: ${{ matrix.python }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7
         with:
-          python-version: '3.12'
+          python-version: ${{ matrix.python }}
       - uses: astral-sh/setup-uv@v10.4.2
         with:
           enable-cache: true
       - run: uv sync --locked --extra dev
+      - run: uv run --locked --extra dev python -c "import os, sys, psycopg2, smbclient; assert sys.version.split()[0].startswith(os.environ['UV_PYTHON'] + '.')"
+      - run: uv run --locked --extra dev synology-to-immich --help
       - run: uv run --locked --extra dev pytest -q
+
+  # Keep the required check name used by branch protection and dependency auto-merge.
+  test:
+    needs: python
+    if: always()
+    runs-on: ubuntu-latest
+    steps:
+      - run: test "${{ needs.python.result }}" = success

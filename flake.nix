@@ -22,9 +22,6 @@
           # PostgreSQL client for Synology Photos DB
           psycopg2
 
-          # Image metadata (EXIF)
-          pillow
-          exifread
 
           # CLI framework
           click
@@ -42,9 +39,6 @@
           black
           ruff
           mypy
-
-          # Type stubs
-          types-pillow
         ]);
       in
       {
@@ -82,8 +76,6 @@
             httpx
             smbprotocol
             psycopg2
-            pillow
-            exifread
             click
             rich
             tomli
